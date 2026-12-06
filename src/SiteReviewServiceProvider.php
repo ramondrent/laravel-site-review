@@ -8,7 +8,15 @@ use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Reverb\Protocols\Pusher\Contracts\ChannelManager;
+use RamonDrent\SiteReview\Console\Commands\CreateInviteLink;
+use RamonDrent\SiteReview\Console\Commands\DisableSiteReview;
+use RamonDrent\SiteReview\Console\Commands\EnableSiteReview;
+use RamonDrent\SiteReview\Console\Commands\ExportReview;
+use RamonDrent\SiteReview\Console\Commands\InspectSiteTexts;
+use RamonDrent\SiteReview\Console\Commands\InstallSiteReview;
+use RamonDrent\SiteReview\Console\Commands\ReviewStatus;
 use RamonDrent\SiteReview\Console\Commands\SetReviewPassword;
+use RamonDrent\SiteReview\Http\Middleware\InjectReviewToolbar;
 use RamonDrent\SiteReview\Http\Middleware\PreventReviewCaching;
 use RamonDrent\SiteReview\Http\Middleware\RequireReviewAccess;
 use RamonDrent\SiteReview\Realtime\ReviewChannelManager;
@@ -30,7 +38,7 @@ class SiteReviewServiceProvider extends ServiceProvider
         $this->app->singleton(ReviewCursors::class);
         $this->app->scoped(SiteCopy::class);
 
-        if (interface_exists(ChannelManager::class)) {
+        if (interface_exists(ChannelManager::class) && config('site-review.cursors.enabled')) {
             $this->app->singleton(
                 ChannelManager::class,
                 ReviewChannelManager::class,
@@ -49,11 +57,17 @@ class SiteReviewServiceProvider extends ServiceProvider
 
         $router->aliasMiddleware('site-review.nocache', PreventReviewCaching::class);
         $router->aliasMiddleware('site-review.auth', RequireReviewAccess::class);
+        $router->aliasMiddleware('site-review.inject', InjectReviewToolbar::class);
 
-        if (config('site-review.prevent_caching', true) && $this->app->bound(Kernel::class)) {
+        if ($this->app->bound(Kernel::class)) {
             $kernel = $this->app->make(Kernel::class);
-            if (method_exists($kernel, 'prependMiddlewareToGroup')) {
+
+            if (config('site-review.prevent_caching', true) && method_exists($kernel, 'prependMiddlewareToGroup')) {
                 $kernel->prependMiddlewareToGroup('web', PreventReviewCaching::class);
+            }
+
+            if (config('site-review.auto_inject', true) && method_exists($kernel, 'appendMiddlewareToGroup')) {
+                $kernel->appendMiddlewareToGroup('web', InjectReviewToolbar::class);
             }
         }
 
@@ -64,7 +78,16 @@ class SiteReviewServiceProvider extends ServiceProvider
         });
 
         if ($this->app->runningInConsole()) {
-            $this->commands([SetReviewPassword::class]);
+            $this->commands([
+                InstallSiteReview::class,
+                SetReviewPassword::class,
+                EnableSiteReview::class,
+                DisableSiteReview::class,
+                CreateInviteLink::class,
+                ReviewStatus::class,
+                InspectSiteTexts::class,
+                ExportReview::class,
+            ]);
 
             $this->publishes([
                 __DIR__.'/../config/site-review.php' => config_path('site-review.php'),

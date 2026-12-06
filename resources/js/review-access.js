@@ -237,10 +237,7 @@ export function initReviewAccess() {
     } catch { /* Optional convenience. */ }
 
     try {
-      if (localStorage.getItem('state-reviewer-name') === 'Deployment check') localStorage.removeItem('state-reviewer-name');
-      nameInput.value = localStorage.getItem('site-review-reviewer-name')
-        || localStorage.getItem('state-reviewer-name')
-        || '';
+      nameInput.value = localStorage.getItem('site-review-reviewer-name') || '';
     } catch { /* Optional convenience. */ }
 
     function syncNameIdentity() {
@@ -501,7 +498,7 @@ export function initReviewAccess() {
     panel.hidden = true;
     syncExpandedAttr(false);
   }
-  for (const event of ['review:cursor', 'review:editing', 'review:notes']) document.addEventListener(event, closePeople);
+  for (const event of ['review:cursor', 'review:editing', 'review:notes', 'review:canvas']) document.addEventListener(event, closePeople);
   toggle.addEventListener('click', () => {
     if (!panel.hidden) { closePeople(); return; }
     document.dispatchEvent(new Event('review:cursor'));

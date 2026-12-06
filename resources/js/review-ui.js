@@ -1,6 +1,10 @@
 let toastTimer;
 let refreshingToken = null;
 let cachedConfig = null;
+const undoStack = [];
+const redoStack = [];
+let undoBusy = false;
+let undoShortcutsBound = false;
 
 export const REVIEWER_COLORS = [
   '#93c5fd',
@@ -30,7 +34,14 @@ export function reviewConfig() {
       return cachedConfig;
     } catch { /* Fallback to defaults. */ }
   }
-  cachedConfig = { locale: 'en', i18n: {}, pages: {}, sharedKeyPrefixes: [], captureTargets: [] };
+  cachedConfig = {
+    locale: 'en',
+    i18n: {},
+    pages: {},
+    sharedKeyPrefixes: [],
+    captureTargets: [],
+    captureAttributes: ['copy-key', 'review-target', 'testid'],
+  };
   return cachedConfig;
 }
 
@@ -105,9 +116,7 @@ export function reviewerName() {
   const name = document.querySelector('[data-feedback]')?.dataset.reviewerName;
   if (name) return name;
   try {
-    return localStorage.getItem('site-review-reviewer-name')
-      || localStorage.getItem('state-reviewer-name')
-      || '';
+    return localStorage.getItem('site-review-reviewer-name') || '';
   } catch {
     return '';
   }
@@ -209,6 +218,95 @@ export function reviewToast(message, options = {}) {
   el.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.hidden = true; }, options.duration ?? 4500);
+}
+
+export function pushUndoAction(action) {
+  if (!action || typeof action.undo !== 'function') return;
+  undoStack.push(action);
+  if (undoStack.length > 30) undoStack.shift();
+  redoStack.length = 0;
+}
+
+export async function triggerUndo() {
+  if (undoBusy || undoStack.length === 0) return false;
+  const action = undoStack.pop();
+  undoBusy = true;
+  try {
+    const ok = await action.undo();
+    if (ok !== false) {
+      if (typeof action.redo === 'function') {
+        redoStack.push(action);
+      }
+      reviewToast(action.undoToast || t('undone_toast'), typeof action.redo === 'function' ? {
+        actionLabel: t('redo_action'),
+        duration: 5500,
+        onAction: () => triggerRedo(),
+      } : {});
+      return true;
+    }
+    undoStack.push(action);
+    return false;
+  } catch {
+    undoStack.push(action);
+    return false;
+  } finally {
+    undoBusy = false;
+  }
+}
+
+export async function triggerRedo() {
+  if (undoBusy || redoStack.length === 0) return false;
+  const action = redoStack.pop();
+  undoBusy = true;
+  try {
+    const ok = await action.redo();
+    if (ok !== false) {
+      undoStack.push(action);
+      reviewToast(action.redoToast || t('redone_toast'), {
+        actionLabel: t('undo_action'),
+        duration: 5500,
+        onAction: () => triggerUndo(),
+      });
+      return true;
+    }
+    redoStack.push(action);
+    return false;
+  } catch {
+    redoStack.push(action);
+    return false;
+  } finally {
+    undoBusy = false;
+  }
+}
+
+export function initUndoShortcuts() {
+  if (undoShortcutsBound) return;
+  undoShortcutsBound = true;
+  onReady(() => {
+    const root = document.querySelector('[data-feedback]');
+    if (!root) return;
+    document.addEventListener('keydown', event => {
+      if (root.dataset.expired === 'true' || root.dataset.busy === 'true') return;
+      if (event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === 'z') {
+        if (event.shiftKey) {
+          if (redoStack.length === 0) return;
+          event.preventDefault();
+          triggerRedo();
+        } else {
+          if (undoStack.length === 0) return;
+          event.preventDefault();
+          triggerUndo();
+        }
+      } else if (key === 'y' && !event.shiftKey && event.ctrlKey) {
+        if (redoStack.length === 0) return;
+        event.preventDefault();
+        triggerRedo();
+      }
+    });
+  });
 }
 
 export function reviewMode(mode) {

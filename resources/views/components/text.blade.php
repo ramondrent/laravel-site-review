@@ -12,14 +12,17 @@
   $value = $siteCopy->text($key, $fallback);
   $version = $siteCopy->version($key);
   $isShared = (bool) $shared || $siteCopy->isSharedKey($key);
-  $token = ($review->enabled() && $access->current(request()) && ! $siteCopy->hasDefinition($key))
+  $signedIn = $review->enabled() && ! $review->isPreviewRequest(request()) && $access->current(request()) !== null;
+  $token = ($signedIn && ! $siteCopy->hasDefinition($key))
       ? $siteCopy->makeToken($key, $fallback, $isShared ? '*' : request()->getPathInfo())
       : null;
+  $originalText = $fallback !== '' ? $fallback : (string) ($siteCopy->definition($key)['text'] ?? '');
   $copyAttrs = array_filter([
       'data-copy-key' => $key,
       'data-copy-version' => (string) $version,
       'data-copy-shared' => $isShared ? 'true' : null,
       'data-copy-token' => $token,
+      'data-copy-original' => ($signedIn && $originalText !== '') ? $originalText : null,
   ], fn ($v) => $v !== null);
 @endphp
 <{{ $tag }} {{ $attributes->merge($copyAttrs) }}>{{ $value }}</{{ $tag }}>

@@ -12,8 +12,12 @@ class ReviewChannelManager extends ArrayChannelManager
 {
     public function findOrCreate(string $channelName): Channel
     {
+        if (! config('site-review.enabled') || ! config('site-review.cursors.enabled')) {
+            return parent::findOrCreate($channelName);
+        }
+
         if (! app(ReviewPages::class)->allowsChannel($channelName)) {
-            if (config('site-review.cursors.dedicated_reverb', true)) {
+            if (config('site-review.cursors.dedicated_reverb', false)) {
                 throw new ConnectionUnauthorized;
             }
 

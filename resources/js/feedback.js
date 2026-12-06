@@ -1,4 +1,4 @@
-import { applyReviewerColor, dateLocale, initials, onReady, rememberReviewer, reviewBusy, reviewConfig, reviewerColor, reviewerName, reviewFetch, reviewMode, reviewToast, t, typing } from './review-ui';
+import { applyReviewerColor, dateLocale, initials, onReady, pushUndoAction, rememberReviewer, reviewBusy, reviewConfig, reviewerColor, reviewerName, reviewFetch, reviewMode, reviewToast, t, typing } from './review-ui';
 import { animateNewPin, animateNewThreadEntry, createCommentMorph, pinDirection } from './comment-morph';
 
 export function initFeedback() {
@@ -8,6 +8,7 @@ export function initFeedback() {
     const $ = selector => root.querySelector(selector);
     const launcher = $('.feedback-launcher');
     const sticky = $('[data-feedback-sticky]');
+    const copyLinkButton = $('[data-feedback-copy-link]');
     const resolveButton = $('[data-feedback-resolve]');
     const resolveLabel = $('[data-feedback-resolve-label]');
     const resolveIconCheck = $('[data-resolve-icon-check]');
@@ -224,13 +225,10 @@ export function initFeedback() {
       'section', 'header', 'footer', 'main',
     ].join(', ');
 
-    const STABLE_DATA_ATTRS = [
-      'data-review-target',
-      'data-copy-key',
-      'data-testid',
-      'data-sector',
-      'data-fragrance',
-    ];
+    const configuredAttrs = Array.isArray(reviewConfig().captureAttributes) && reviewConfig().captureAttributes.length
+      ? reviewConfig().captureAttributes
+      : ['review-target', 'copy-key', 'testid'];
+    const STABLE_DATA_ATTRS = configuredAttrs.map(attr => (String(attr).startsWith('data-') ? String(attr) : `data-${attr}`));
 
     function querySelectorSafe(selector) {
       if (!selector || selector === 'body') return null;
@@ -869,6 +867,10 @@ export function initFeedback() {
             closeSticky({ force: true, skipFocus: true });
           }
           if (showUndo) {
+            pushUndoAction({
+              undo: async () => { await setNoteResolved(saved, false, false); return true; },
+              redo: async () => { await setNoteResolved(saved, true, false); return true; },
+            });
             reviewToast(t('resolved_toast'), {
               actionLabel: t('undo_action'),
               duration: 6000,
@@ -881,6 +883,12 @@ export function initFeedback() {
           renderNotes();
           const pin = pins.querySelector(`[data-id="${saved.id}"]`);
           openNote(saved, pin || returnFocus, !pointFor(saved));
+          if (showUndo) {
+            pushUndoAction({
+              undo: async () => { await setNoteResolved(saved, true, false); return true; },
+              redo: async () => { await setNoteResolved(saved, false, false); return true; },
+            });
+          }
           reviewToast(t('reopened_toast'));
         }
       } catch (error) {
@@ -1144,6 +1152,7 @@ export function initFeedback() {
       detail.hidden = false;
       status.textContent = '';
 
+      if (copyLinkButton) copyLinkButton.hidden = false;
       if (resolveButton && resolveLabel) {
         resolveButton.hidden = false;
         resolveButton.classList.toggle('is-resolved', resolved);
@@ -1211,6 +1220,7 @@ export function initFeedback() {
       sticky.hidden = false;
       sticky.classList.remove('is-resolved');
       applyReviewerColor(sticky, item.name);
+      if (copyLinkButton) copyLinkButton.hidden = true;
       if (resolveButton) resolveButton.hidden = true;
       if (anchorNotice) anchorNotice.hidden = true;
       form.hidden = false;
@@ -1253,6 +1263,7 @@ export function initFeedback() {
       document.documentElement.style.setProperty('--comment-target-color', reviewerColor(reviewerName()));
       highlightedAnchor?.setAttribute('data-review-comment-target', '');
       returnFocus = launcher;
+      if (copyLinkButton) copyLinkButton.hidden = true;
       if (resolveButton) resolveButton.hidden = true;
       if (anchorNotice) anchorNotice.hidden = true;
       form.hidden = false;
@@ -1571,6 +1582,7 @@ export function initFeedback() {
             else if (isStickyOpen() && !editingNote) openNote(updatedActive, returnFocus);
           }
           renderNotes();
+          openLinkedCommentIfPresent();
         }
         loadStatus.textContent = '';
       } catch (error) {
@@ -1588,6 +1600,54 @@ export function initFeedback() {
         boardFilter = btn.dataset.feedbackFilter === 'resolved' ? 'resolved' : 'open';
         renderNotes();
       });
+    });
+
+    let deepLinkHandled = false;
+    function openLinkedCommentIfPresent() {
+      if (deepLinkHandled) return;
+      const params = new URLSearchParams(location.search);
+      const rawId = params.get('review_comment');
+      if (!rawId) return;
+      deepLinkHandled = true;
+      const targetId = Number(rawId);
+      if (!Number.isFinite(targetId)) return;
+      const found = notes.find(n => n.id === targetId || (n.replies || []).some(r => r.id === targetId));
+      if (!found) return;
+      if (isResolved(found) && !resolvedPinsVisible) {
+        resolvedPinsVisible = true;
+        applyVisibility();
+        renderPins();
+      }
+      if (!notesVisible) {
+        notesVisible = true;
+        applyVisibility();
+      }
+      params.delete('review_comment');
+      const cleaned = `${location.pathname}${params.toString() ? `?${params}` : ''}${location.hash}`;
+      try { history.replaceState(null, '', cleaned); } catch { /* Optional */ }
+      requestAnimationFrame(() => openNote(found, toggle, true));
+    }
+
+    copyLinkButton?.addEventListener('click', async () => {
+      if (!active?.id) return;
+      const shareUrl = new URL(location.pathname, location.origin);
+      shareUrl.searchParams.set('review_comment', String(active.id));
+      const textUrl = shareUrl.toString();
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(textUrl);
+        } else {
+          const input = document.createElement('input');
+          input.value = textUrl;
+          document.body.append(input);
+          input.select();
+          document.execCommand('copy');
+          input.remove();
+        }
+        reviewToast(t('link_copied_toast'));
+      } catch {
+        reviewToast(textUrl, { duration: 6000 });
+      }
     });
 
     resolveButton?.addEventListener('click', () => {
@@ -1619,12 +1679,14 @@ export function initFeedback() {
       if (isStickyOpen()) closeSticky({ skipFocus: true });
       setBoard(false);
     });
-    document.addEventListener('review:cursor', () => {
-      if (saving) return;
-      setPlacing(false);
-      if (isStickyOpen()) closeSticky({ skipFocus: true });
-      setBoard(false);
-    });
+    for (const eventName of ['review:cursor', 'review:canvas']) {
+      document.addEventListener(eventName, () => {
+        if (saving) return;
+        setPlacing(false);
+        if (isStickyOpen()) closeSticky({ skipFocus: true });
+        setBoard(false);
+      });
+    }
     $('[data-review-cursor]').addEventListener('click', () => document.dispatchEvent(new Event('review:cursor')));
     document.addEventListener('review:saved', () => {
       if (active && isStickyOpen()) {

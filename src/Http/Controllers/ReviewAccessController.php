@@ -2,21 +2,116 @@
 
 namespace RamonDrent\SiteReview\Http\Controllers;
 
+use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Str;
 use RamonDrent\SiteReview\Services\ReviewAccess;
 use RamonDrent\SiteReview\Services\ReviewPages;
 use RamonDrent\SiteReview\Services\SiteReview;
 
 class ReviewAccessController extends Controller
 {
-    public function unlock(Request $request, ReviewAccess $access, ReviewPages $pages, SiteReview $review): JsonResponse
+    public function showLogin(Request $request, ReviewAccess $access, ReviewPages $pages, SiteReview $review): View|RedirectResponse
+    {
+        abort_unless($review->enabled(), 404);
+        abort_unless($access->configured(), 503, $review->trans('errors.not_configured'));
+
+        $redirect = $this->safeRedirect($request->query('redirect', $request->query('page', '/')), $pages);
+
+        if ($access->current($request)) {
+            return redirect()->to($redirect);
+        }
+
+        return view('site-review::login', [
+            'review' => $review,
+            'isInvite' => false,
+            'redirect' => $redirect,
+            'prefillName' => is_string($request->query('name')) ? trim($request->query('name')) : '',
+            'formAction' => route('site-review.unlock', [], false),
+            'hasPassword' => $access->hasPassword(),
+        ]);
+    }
+
+    public function showInvite(Request $request, ReviewAccess $access, ReviewPages $pages, SiteReview $review): View|RedirectResponse
+    {
+        abort_unless($review->enabled(), 404);
+        abort_unless($access->configured(), 503, $review->trans('errors.not_configured'));
+
+        $redirect = $this->safeRedirect($request->query('page', '/'), $pages);
+
+        if ($access->current($request)) {
+            return redirect()->to($redirect);
+        }
+
+        $valid = $request->hasValidSignature() && $access->isValidInviteToken($request->query('fp'));
+        if (! $valid) {
+            return view('site-review::login', [
+                'review' => $review,
+                'isInvite' => false,
+                'inviteExpired' => true,
+                'redirect' => $redirect,
+                'prefillName' => is_string($request->query('name')) ? trim($request->query('name')) : '',
+                'formAction' => route('site-review.unlock', [], false),
+                'hasPassword' => $access->hasPassword(),
+            ]);
+        }
+
+        return view('site-review::login', [
+            'review' => $review,
+            'isInvite' => true,
+            'inviteExpired' => false,
+            'redirect' => $redirect,
+            'prefillName' => is_string($request->query('name')) ? trim($request->query('name')) : '',
+            'formAction' => $request->getRequestUri(),
+            'hasPassword' => $access->hasPassword(),
+        ]);
+    }
+
+    public function acceptInvite(Request $request, ReviewAccess $access, ReviewPages $pages, SiteReview $review): JsonResponse|RedirectResponse
+    {
+        abort_unless($review->enabled(), 404);
+        abort_unless($access->configured(), 503, $review->trans('errors.not_configured'));
+
+        $valid = $request->hasValidSignature() && $access->isValidInviteToken($request->query('fp'));
+        if (! $valid) {
+            if ($request->expectsJson()) {
+                return response()->json(['message' => $review->trans('errors.invite_invalid')], 403)->header('Cache-Control', 'no-store');
+            }
+
+            return redirect()->route('site-review.login')->withErrors(['invite' => $review->trans('errors.invite_invalid')]);
+        }
+
+        $request->merge(['name' => is_string($request->input('name')) ? trim($request->input('name')) : $request->input('name')]);
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:100'],
+            'page' => $pages->rules(nullable: true),
+        ], [
+            'name.required' => $review->trans('validation.name_required'),
+            'name.max' => $review->trans('validation.name_max'),
+        ]);
+
+        $redirect = $this->safeRedirect($data['page'] ?? $request->query('page', '/'), $pages);
+        $id = $access->createSession($request, $data['name'], $redirect);
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'message' => $review->trans('messages.unlocked'),
+                'redirect' => $redirect,
+            ])
+                ->withCookie($access->makeCookie($id))
+                ->header('Cache-Control', 'no-store');
+        }
+
+        return redirect()->to($redirect)->withCookie($access->makeCookie($id));
+    }
+
+    public function unlock(Request $request, ReviewAccess $access, ReviewPages $pages, SiteReview $review): JsonResponse|RedirectResponse
     {
         abort_unless($review->enabled(), 404);
         abort_unless($access->configured(), 503, $review->trans('errors.not_configured'));
@@ -33,37 +128,26 @@ class ReviewAccessController extends Controller
             'password.max' => $review->trans('validation.password_max'),
         ]);
 
-        if (! Hash::check($data['password'], (string) config('site-review.password_hash'))) {
-            return response()->json(['message' => $review->trans('errors.wrong_password')], 422)->header('Cache-Control', 'no-store');
+        if (! $access->hasPassword() || ! Hash::check($data['password'], (string) config('site-review.password_hash'))) {
+            if ($request->expectsJson()) {
+                return response()->json(['message' => $review->trans('errors.wrong_password')], 422)->header('Cache-Control', 'no-store');
+            }
+
+            return back()->withInput($request->only('name', 'page'))->withErrors(['password' => $review->trans('errors.wrong_password')]);
         }
 
-        $id = (string) Str::uuid();
-        $previousId = $access->sessionId($request);
-        DB::transaction(function () use ($previousId, $access, $data, $id) {
-            if ($previousId) {
-                DB::table('review_sessions')->where('id', $previousId)->whereNull('ended_at')->update(['ended_at' => now()]);
-            }
-            DB::table('review_sessions')->insert([
-                'id' => $id,
-                'name' => $data['name'],
-                'credential_fingerprint' => $access->fingerprint(),
-                'page' => $data['page'],
-                'first_seen_at' => now(),
-                'last_seen_at' => now(),
-                'expires_at' => now()->addMinutes((int) config('site-review.access_minutes', 43200)),
-            ]);
-            // Presence is operational context, not a permanent browsing history.
-            DB::table('review_sessions')->where('last_seen_at', '<', now()->subDays(30))->delete();
-        });
+        $id = $access->createSession($request, $data['name'], $data['page']);
 
-        $request->session()->regenerate(true);
-        $request->session()->put('review_session_id', $id);
-        $access->flushRequestCache($request);
-        Cookie::unqueue(ReviewAccess::COOKIE);
+        if ($request->expectsJson()) {
+            return response()->json([
+                'message' => $review->trans('messages.unlocked'),
+                'redirect' => $data['page'],
+            ])
+                ->withCookie($access->makeCookie($id))
+                ->header('Cache-Control', 'no-store');
+        }
 
-        return response()->json(['message' => $review->trans('messages.unlocked')])
-            ->withCookie($access->makeCookie($id))
-            ->header('Cache-Control', 'no-store');
+        return redirect()->to($data['page'])->withCookie($access->makeCookie($id));
     }
 
     public function lock(Request $request, ReviewAccess $access, SiteReview $review): JsonResponse
@@ -72,6 +156,9 @@ class ReviewAccessController extends Controller
             DB::table('review_sessions')->where('id', $id)->whereNull('ended_at')->update(['ended_at' => now()]);
         }
         $request->session()->forget('review_session_id');
+        if ($review->hasAutoAuth()) {
+            $request->session()->put(ReviewAccess::AUTO_AUTH_OPT_OUT_KEY, true);
+        }
         $request->session()->regenerate(true);
         $access->flushRequestCache($request);
         Cookie::unqueue(ReviewAccess::COOKIE);
@@ -123,7 +210,7 @@ class ReviewAccessController extends Controller
     public function people(Request $request, ReviewAccess $access): JsonResponse
     {
         $currentId = $request->attributes->get('reviewer')->id;
-        $fingerprint = $access->fingerprint();
+        $validFingerprints = $access->validFingerprints();
         $sessions = DB::table('review_sessions')
             ->where('last_seen_at', '>=', now()->subDays(30))
             ->orderByDesc('last_seen_at')
@@ -131,7 +218,7 @@ class ReviewAccessController extends Controller
 
         $isOnline = fn ($session): bool => ! $session->ended_at
             && Carbon::parse($session->expires_at)->isFuture()
-            && $session->credential_fingerprint === $fingerprint
+            && in_array($session->credential_fingerprint, $validFingerprints, true)
             && Carbon::parse($session->last_seen_at)->greaterThan(now()->subSeconds(90));
 
         $people = $sessions
@@ -155,5 +242,14 @@ class ReviewAccessController extends Controller
             ->take(30);
 
         return response()->json($people);
+    }
+
+    private function safeRedirect(mixed $candidate, ReviewPages $pages): string
+    {
+        if (is_string($candidate) && $pages->allows($candidate)) {
+            return $candidate;
+        }
+
+        return '/';
     }
 }

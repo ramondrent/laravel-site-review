@@ -6,12 +6,51 @@ return [
     | Enable Site Review Mode
     |--------------------------------------------------------------------------
     |
-    | When enabled (and a password hash is configured), visitors see an unlock
-    | launcher to sign in with their name and the shared review password.
+    | When enabled (and a password hash or auto-auth guard is configured),
+    | reviewers can sign in to comment and edit tagged copy live.
     | Saved text edits remain visible on the site even when disabled.
     |
     */
     'enabled' => (bool) env('SITE_REVIEW_ENABLED', env('FEEDBACK_ENABLED', false)),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Auto-Inject Toolbar
+    |--------------------------------------------------------------------------
+    |
+    | Automatically append the review toolbar before </body> on allowed HTML
+    | pages so you don't need to edit your Blade layouts. If you still place
+    | <x-review::toolbar /> manually, auto-injection skips the duplicate.
+    |
+    */
+    'auto_inject' => (bool) env('SITE_REVIEW_AUTO_INJECT', true),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Guest Launcher Visibility
+    |--------------------------------------------------------------------------
+    |
+    | Controls whether visitors who are not signed in see the floating
+    | "Review website" button on public pages:
+    |   'hidden' — Invisible to normal visitors (recommended for production).
+    |              Reviewers sign in at /review or via a magic invite link.
+    |   'always' — Show the floating unlock launcher to all visitors.
+    |
+    */
+    'launcher' => env('SITE_REVIEW_LAUNCHER', 'hidden'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Automatic Authentication for Logged-In Users (Optional)
+    |--------------------------------------------------------------------------
+    |
+    | Set to a Laravel auth guard name (e.g. 'web') to automatically sign in
+    | already-authenticated users as reviewers using their user name/email.
+    | For custom authorization (e.g. admins only), call
+    | SiteReview::authenticateUsing(fn ($request) => ...) in a service provider.
+    |
+    */
+    'auth_guard' => env('SITE_REVIEW_AUTH_GUARD'),
 
     /*
     |--------------------------------------------------------------------------
@@ -86,22 +125,28 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Additional Comment Anchor Selectors (Optional)
+    | Additional Comment Anchor Selectors & Data Attributes (Optional)
     |--------------------------------------------------------------------------
     |
     | Extra CSS selectors specific to your project's components that comment
-    | pins should snap to when clicked.
+    | pins should snap to when clicked, and allowed data-* attributes for
+    | stable anchor selectors.
     |
     */
     'capture_targets' => [],
+    'capture_attributes' => ['copy-key', 'review-target', 'testid'],
 
     /*
     |--------------------------------------------------------------------------
     | Live Multiplayer Cursors (Optional — Requires Laravel Reverb)
     |--------------------------------------------------------------------------
+    |
+    | Set dedicated_reverb to true only if this Reverb server is used solely
+    | for review cursors and should reject all other Reverb channels.
+    |
     */
     'cursors' => [
         'enabled' => (bool) env('SITE_REVIEW_CURSORS_ENABLED', env('REVIEW_CURSORS_ENABLED', false)),
-        'dedicated_reverb' => true,
+        'dedicated_reverb' => (bool) env('SITE_REVIEW_DEDICATED_REVERB', false),
     ],
 ];

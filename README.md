@@ -1,26 +1,31 @@
 # Laravel Site Review
 
-Shared-password in-page commenting, live copy editing, changelog, reviewer presence, and optional multiplayer cursors for Laravel websites.
+Zero-config in-page commenting, live copy editing, spatial All Pages canvas overview, changelog with undo, magic invite links, reviewer presence, and optional multiplayer cursors for Laravel websites.
 
-Built for client & team website reviews: visitors browse your public site normally, while anyone with the shared password can sign in with their name to pin threaded comments anywhere on the page and edit tagged website copy live.
+Built for client & team website reviews: public visitors browse your site normally (with `0 KB` overhead when the guest launcher is hidden), while reviewers sign in via a one-click invite link, `/review`, or your existing Laravel auth guard to pin comments anywhere and edit tagged copy live.
 
 ## Features
 
-- **Name + shared password unlock** — Bcrypt password hash stored in `.env` (`php artisan review:password`), 30-day sliding HTTP-only grant cookie, instant revocation on password rotation.
-- **Anchored comment threads** — Click anywhere on the page to pin a comment, reply in threads, see combined reviewer initials/colors on pins, edit your own comments, or soft-delete comments (`FeedbackNote::withTrashed()`).
-- **Live copy editing** — Wrap copy in `<x-review::text key="...">` (or use a centralized JSON copy file). Edits save immediately to `site_texts`, stay visible even after review mode is turned off, and include optimistic concurrency (`409` conflict protection).
-- **Changelog & reviewer presence** — Built-in history dialog with before/after diffs and a presence panel showing who is currently viewing which page (plus self-service display name updates).
-- **Zero-build frontend** — Pre-compiled CSS and JS are served automatically by the package only when review mode is enabled (`0 KB` added when disabled). No Vite or npm setup required in your host project.
-- **English & Dutch out of the box** — Ships with `en` and `nl` translations; set `SITE_REVIEW_LOCALE=nl` (or `en`) independently of your site's content locale.
-- **Optional multiplayer cursors** — Live named pointers powered by Laravel Reverb when `SITE_REVIEW_CURSORS_ENABLED=true`.
+- **Zero-config auto-injection** — Automatically injects the review toolbar on HTML pages with no Blade layout changes needed (still supports manual `<x-review::toolbar />` without duplicates).
+- **One-command setup** — `php artisan review:install` runs migrations, generates a bcrypt password hash, enables review mode safely (`launcher=hidden`), and prints a shareable magic invite link.
+- **Magic invite links & auto-auth** — Generate one-click signed invite links (`php artisan review:link`) so clients never have to type a password, or auto-authenticate logged-in Laravel users via `SITE_REVIEW_AUTH_GUARD` / `SiteReview::authenticateUsing(...)`.
+- **Stealth mode for production** — `SITE_REVIEW_LAUNCHER=hidden` (the default) keeps public visitors from ever seeing a floating "Review website" button; reviewers simply open `/review` or click an invite link.
+- **All Pages spatial canvas (`O`)** — Zoom out from the current page onto an interactive Figma-style canvas showing live previews of all site pages side-by-side (Desktop or Mobile), with open comment counts, live edit badges, online reviewers, search/filters, pan & zoom, and clickable zoom-in navigation.
+- **Anchored comment threads & deep links** — Click anywhere (`C`) to pin comments, reply in threads, resolve/reopen, drag pins to move them, and copy shareable `?review_comment=ID` deep links.
+- **Live copy editing with Undo & Restore** — Wrap copy in `<x-review::text key="...">`. Includes optimistic concurrency (`409`), inline **Restore original**, history **Restore previous**, and `⌘Z` / `Ctrl+Z` (plus `⌘⇧Z` redo) keyboard shortcuts.
+- **Production diff & export CLI** — `php artisan review:status`, `php artisan review:texts` (colored before/after diffs, JSON/Markdown export, `--sync` to `copy_file`, `--reset`), and `php artisan review:export` (`md`, `json`, `csv`).
+- **Laravel events** — Dispatches `CommentCreated`, `CommentReplied`, `CommentUpdated`, `CommentMoved`, `CommentResolved`, `CommentReopened`, `CommentDeleted`, `SiteTextUpdated`, and `SiteTextReverted`.
+- **Zero-build frontend** — Pre-compiled CSS and JS in `dist/` are served automatically only when needed. No Vite or npm setup required in your host project.
+- **English & Dutch out of the box** — Ships with `en` and `nl` translations (`SITE_REVIEW_LOCALE`).
+- **Optional multiplayer cursors** — Live named pointers powered by Laravel Reverb when `SITE_REVIEW_CURSORS_ENABLED=true` (safe alongside your app's own Reverb channels).
 
 ---
 
-## Installing in Another Laravel Project
+## Installation
 
-### Option A: From a private (or public) GitHub repository
+### From a GitHub repository
 
-Push this folder (`packages/laravel-site-review`) to its own GitHub repository (e.g. `ramondrent/laravel-site-review`), then add the repository to your target Laravel project's `composer.json`:
+Add the repository to your target Laravel project's `composer.json`:
 
 ```json
 {
@@ -43,38 +48,27 @@ composer require ramondrent/laravel-site-review
 
 ---
 
-## Quickstart
+## Quickstart (1 Command)
 
-### 1. Run the migrations & set a shared password
+Run the installer:
 
 ```bash
-php artisan migrate
-php artisan review:password --generate
+php artisan review:install
 ```
 
-Enable review mode in your `.env`:
+That's it! The installer:
+1. Runs the package migrations.
+2. Generates a strong shared password and writes its bcrypt hash to `.env`.
+3. Enables review mode with `SITE_REVIEW_LAUNCHER=hidden` (public visitors see nothing).
+4. Prints your `/review` login URL and a **14-day one-click Magic Invite Link**.
 
-```dotenv
-SITE_REVIEW_ENABLED=true
-# Written automatically by `php artisan review:password`:
-SITE_REVIEW_PASSWORD_HASH='...'
-# Optional: force 'nl' or 'en' for the review UI (defaults to APP_LOCALE)
-SITE_REVIEW_LOCALE=nl
-```
+Because auto-injection is enabled by default, commenting and the **All Pages** canvas work immediately on every page without touching your Blade layouts.
 
-### 2. Add the toolbar component to your layout
+*(If you prefer manual toolbar placement, set `SITE_REVIEW_AUTO_INJECT=false` and place `<x-review::toolbar />` right before `</body>` in your layout.)*
 
-Place `<x-review::toolbar />` right before `</body>` in your main layout (e.g. `resources/views/layouts/app.blade.php`):
+---
 
-```blade
-    @yield('content')
-    <x-review::toolbar />
-</body>
-```
-
-Comment pins work immediately on every page!
-
-### 3. Tag copy you want reviewers to edit
+## Tagging Editable Copy (Optional)
 
 Wrap any plain-text copy in `<x-review::text>` with a stable `key`:
 
@@ -96,23 +90,119 @@ Wrap any plain-text copy in `<x-review::text>` with a stable `key`:
 </x-review::text>
 ```
 
+Pages without any `<x-review::text>` tags automatically hide the **Text (`T`)** tool in the toolbar so reviewers aren't confused.
+
+---
+
+## Artisan Commands (Production Workflow)
+
+### Know what changed in production
+
+```bash
+# High-level overview + per-page breakdown of comments & copy edits
+php artisan review:status
+
+# Colored before/after diffs of every live copy edit that differs from original
+php artisan review:texts
+php artisan review:texts --since="7 days ago" --format=md
+php artisan review:texts --format=json --output=copy-edits.json
+
+# Sync production copy edits directly into your configured copy_file JSON
+php artisan review:texts --sync
+
+# Revert a single key back to its original default
+php artisan review:texts --reset=home.hero.title
+
+# Export open comments + copy diffs as Markdown, JSON, or CSV
+php artisan review:export --format=md --output=review-export.md
+php artisan review:export --only=comments --status=all --format=csv
+```
+
+### Invite links & access management
+
+```bash
+# Generate a one-click signed invite link (revoked automatically if password rotates)
+php artisan review:link
+php artisan review:link --name="Sarah" --page=/pricing --days=7
+
+# Rotate the shared password (revokes all active sessions & invite links)
+php artisan review:password --generate
+
+# Toggle review mode on/off (saved copy edits remain live when disabled)
+php artisan review:enable
+php artisan review:disable
+```
+
+---
+
+## Auto-Authenticating Logged-In Users
+
+Skip the unlock screen completely for already logged-in team members by setting a guard in `.env`:
+
+```dotenv
+SITE_REVIEW_AUTH_GUARD=web
+```
+
+Or register a custom callback in `AppServiceProvider::boot()` (for example, admins only):
+
+```php
+use RamonDrent\SiteReview\Services\SiteReview;
+
+SiteReview::authenticateUsing(function ($request) {
+    $user = $request->user();
+
+    return $user?->is_admin ? $user->name : null;
+});
+```
+
+---
+
+## Listening to Review Events
+
+Listen to package events to send Slack, email, or webhook notifications:
+
+- `RamonDrent\SiteReview\Events\CommentCreated`
+- `RamonDrent\SiteReview\Events\CommentReplied`
+- `RamonDrent\SiteReview\Events\CommentUpdated`
+- `RamonDrent\SiteReview\Events\CommentMoved`
+- `RamonDrent\SiteReview\Events\CommentResolved`
+- `RamonDrent\SiteReview\Events\CommentReopened`
+- `RamonDrent\SiteReview\Events\CommentDeleted`
+- `RamonDrent\SiteReview\Events\SiteTextUpdated`
+- `RamonDrent\SiteReview\Events\SiteTextReverted`
+
+---
+
+## Keyboard Shortcuts
+
+- `V` — Browse mode
+- `C` — Place comment mode (`⇧C` toggles comment pins visibility)
+- `T` — Edit text mode (auto-hidden on pages without editable copy)
+- `O` — Toggle **All Pages** spatial canvas overview (`+`/`-` zoom, `0` fit, drag to pan, `⌘/Ctrl + scroll` zoom)
+- `⌘/Ctrl + Z` — Undo last text edit or comment resolve/reopen (`⌘/Ctrl + ⇧ + Z` to redo)
+- `⌘/Ctrl + Enter` — Submit active comment or text edit
+- `Esc` — Close active panel, editor, or canvas
+
 ---
 
 ## Configuration (Optional)
 
-Publish the config file if you want to restrict allowed pages, change the `/review` route prefix, or point to a centralized JSON copy file:
+Publish the config file if you want to customize routes, page labels, launcher visibility, or a centralized JSON copy file:
 
 ```bash
 php artisan vendor:publish --tag=site-review-config
 ```
 
-Example `config/site-review.php` customization:
+Key options in `config/site-review.php`:
 
 ```php
 return [
     'enabled' => (bool) env('SITE_REVIEW_ENABLED', false),
-    'locale' => env('SITE_REVIEW_LOCALE', 'nl'),
-    'route_prefix' => 'review',
+    'auto_inject' => (bool) env('SITE_REVIEW_AUTO_INJECT', true),
+    'launcher' => env('SITE_REVIEW_LAUNCHER', 'hidden'), // 'hidden' or 'always'
+    'auth_guard' => env('SITE_REVIEW_AUTH_GUARD'),
+    'locale' => env('SITE_REVIEW_LOCALE'), // null follows app()->getLocale()
+    'route_prefix' => env('SITE_REVIEW_ROUTE_PREFIX', 'review'),
 
     // Allow all pages with ['*'], or restrict & label specific routes:
     'pages' => [
@@ -131,6 +221,8 @@ return [
 1. Install Reverb in the host project: `composer require laravel/reverb`
 2. Set `SITE_REVIEW_CURSORS_ENABLED=true` and configure `REVERB_APP_ID`, `REVERB_APP_KEY`, `REVERB_APP_SECRET`, `REVERB_HOST`, `REVERB_PORT`, and `REVERB_SCHEME` in `.env`.
 3. Run `php artisan reverb:start`.
+
+By default, `cursors.dedicated_reverb` is `false` so your host application's existing Reverb channels continue working untouched.
 
 ---
 

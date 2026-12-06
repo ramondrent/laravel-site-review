@@ -5,6 +5,7 @@ use RamonDrent\SiteReview\Http\Controllers\AssetController;
 use RamonDrent\SiteReview\Http\Controllers\FeedbackController;
 use RamonDrent\SiteReview\Http\Controllers\ReviewAccessController;
 use RamonDrent\SiteReview\Http\Controllers\ReviewCursorController;
+use RamonDrent\SiteReview\Http\Controllers\ReviewPageController;
 use RamonDrent\SiteReview\Http\Controllers\SiteTextController;
 use RamonDrent\SiteReview\Http\Middleware\RequireReviewAccess;
 
@@ -19,6 +20,16 @@ Route::prefix($prefix)->group(function () {
 Route::prefix($prefix)
     ->middleware((array) config('site-review.middleware', ['web']))
     ->group(function () {
+        Route::get('/', [ReviewAccessController::class, 'showLogin'])
+            ->name('site-review.login');
+
+        Route::get('/invite', [ReviewAccessController::class, 'showInvite'])
+            ->name('site-review.invite');
+
+        Route::post('/invite', [ReviewAccessController::class, 'acceptInvite'])
+            ->middleware('throttle:10,1,review.invite')
+            ->name('site-review.invite.accept');
+
         Route::post('/unlock', [ReviewAccessController::class, 'unlock'])
             ->middleware('throttle:5,1,review.unlock')
             ->name('site-review.unlock');
@@ -36,6 +47,10 @@ Route::prefix($prefix)
                 ->middleware('throttle:20,1,review.profile')
                 ->name('site-review.profile');
 
+            Route::get('/pages', [ReviewPageController::class, 'index'])
+                ->middleware('throttle:60,1,review.pages')
+                ->name('site-review.pages');
+
             Route::post('/cursors/auth', [ReviewCursorController::class, 'authorizeChannel'])
                 ->middleware('throttle:60,1,review.cursors.auth')
                 ->name('site-review.cursors.auth');
@@ -43,6 +58,10 @@ Route::prefix($prefix)
             Route::patch('/texts/{key}', [SiteTextController::class, 'update'])
                 ->middleware('throttle:30,1,review.texts.update')
                 ->name('site-review.texts.update');
+
+            Route::post('/texts/{key}/revert', [SiteTextController::class, 'revert'])
+                ->middleware('throttle:30,1,review.texts.revert')
+                ->name('site-review.texts.revert');
 
             Route::get('/changes', [SiteTextController::class, 'changes'])
                 ->middleware('throttle:60,1,review.changes')

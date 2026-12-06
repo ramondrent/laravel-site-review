@@ -6,10 +6,15 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
+use RamonDrent\SiteReview\Console\Concerns\EditsEnvFile;
 
 class SetReviewPassword extends Command
 {
-    protected $signature = 'review:password {--generate : Generate and display a random shared password}';
+    use EditsEnvFile;
+
+    protected $signature = 'review:password
+        {--generate : Generate and display a random shared password}
+        {--enable : Also set SITE_REVIEW_ENABLED=true in .env}';
 
     protected $description = 'Set the shared site review password; store only its hash in .env and revoke existing access';
 
@@ -25,29 +30,13 @@ class SetReviewPassword extends Command
             return self::FAILURE;
         }
 
-        $path = $this->laravel->environmentFilePath();
-        if (! is_file($path) || ! is_writable($path)) {
-            $this->error('The application .env file must exist and be writable.');
-
-            return self::FAILURE;
-        }
-
         $hash = Hash::make($password);
-        $content = (string) file_get_contents($path);
-        $line = "SITE_REVIEW_PASSWORD_HASH='".$hash."'";
-
-        if (preg_match('/^SITE_REVIEW_PASSWORD_HASH=.*$/m', $content)) {
-            $content = (string) preg_replace_callback('/^SITE_REVIEW_PASSWORD_HASH=.*$/m', fn () => $line, $content);
-        } elseif (preg_match('/^FEEDBACK_PASSWORD_HASH=.*$/m', $content)) {
-            $content = (string) preg_replace_callback('/^FEEDBACK_PASSWORD_HASH=.*$/m', fn () => $line, $content);
-        } else {
-            $content = rtrim($content).PHP_EOL.$line.PHP_EOL;
+        if (! $this->setEnvValue('SITE_REVIEW_PASSWORD_HASH', $hash, legacyKey: 'FEEDBACK_PASSWORD_HASH', quote: true)) {
+            return self::FAILURE;
         }
 
-        if (file_put_contents($path, $content, LOCK_EX) === false) {
-            $this->error('The password could not be saved.');
-
-            return self::FAILURE;
+        if ($this->option('enable')) {
+            $this->setEnvValue('SITE_REVIEW_ENABLED', 'true', legacyKey: 'FEEDBACK_ENABLED');
         }
 
         $this->callSilent('config:clear');
@@ -55,11 +44,16 @@ class SetReviewPassword extends Command
             DB::table('review_sessions')->whereNull('ended_at')->update(['ended_at' => now()]);
         }
 
-        $this->info('Review password saved. Existing reviewer access is revoked on the next request.');
+        $this->info('Review password saved. Existing reviewer access and invite links are revoked.');
         if ($this->option('generate')) {
             $this->line('Shared password: '.$password);
         }
-        $this->line('For production: rebuild the configuration cache, reload PHP-FPM, and restart Reverb if live cursors are enabled.');
+
+        if (! $this->option('enable') && ! config('site-review.enabled')) {
+            $this->warn('Review mode is currently disabled. Run `php artisan review:enable` when ready.');
+        }
+
+        $this->line('Tip: Run `php artisan review:link` to generate a one-click invite link.');
 
         return self::SUCCESS;
     }

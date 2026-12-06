@@ -8,6 +8,13 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use RamonDrent\SiteReview\Events\CommentCreated;
+use RamonDrent\SiteReview\Events\CommentDeleted;
+use RamonDrent\SiteReview\Events\CommentMoved;
+use RamonDrent\SiteReview\Events\CommentReopened;
+use RamonDrent\SiteReview\Events\CommentReplied;
+use RamonDrent\SiteReview\Events\CommentResolved;
+use RamonDrent\SiteReview\Events\CommentUpdated;
 use RamonDrent\SiteReview\Models\FeedbackNote;
 use RamonDrent\SiteReview\Services\ReviewPages;
 use RamonDrent\SiteReview\Services\SiteReview;
@@ -19,7 +26,7 @@ class FeedbackController extends Controller
         abort_unless($review->enabled(), 404);
         $name = $request->attributes->get('reviewer')->name;
 
-        DB::transaction(function () use ($id, $name) {
+        $deletedNote = DB::transaction(function () use ($id, $name) {
             $note = FeedbackNote::lockForUpdate()->findOrFail($id);
             if ($note->parent_id === null) {
                 FeedbackNote::where('parent_id', $note->id)->delete();
@@ -34,7 +41,11 @@ class FeedbackController extends Controller
                 'after' => null,
                 'created_at' => now(),
             ]);
+
+            return $note;
         });
+
+        event(new CommentDeleted($deletedNote, $name));
 
         return response()->json(['message' => $review->trans('messages.comment_deleted')])->header('Cache-Control', 'no-store');
     }
@@ -49,7 +60,8 @@ class FeedbackController extends Controller
                 'resolved' => ['required', 'boolean'],
             ]);
 
-            $note = DB::transaction(function () use ($id, $data, $name, $review) {
+            $changedState = null;
+            $note = DB::transaction(function () use ($id, $data, $name, $review, &$changedState) {
                 $note = FeedbackNote::lockForUpdate()->findOrFail($id);
                 if ($note->parent_id !== null) {
                     throw ValidationException::withMessages(['resolved' => $review->trans('errors.comment_unavailable')]);
@@ -71,10 +83,17 @@ class FeedbackController extends Controller
                         'after' => $note->body,
                         'created_at' => now(),
                     ]);
+                    $changedState = $wantResolved ? 'resolved' : 'reopened';
                 }
 
                 return $note->fresh()->load('replies');
             });
+
+            if ($changedState === 'resolved') {
+                event(new CommentResolved($note, $name));
+            } elseif ($changedState === 'reopened') {
+                event(new CommentReopened($note, $name));
+            }
 
             return response()->json($note)->header('Cache-Control', 'no-store');
         }
@@ -83,13 +102,14 @@ class FeedbackController extends Controller
             $data = $request->validate($this->locationRules(requireAnchor: true));
             $anchorMeta = $this->cleanAnchorMeta($data['anchor_meta'] ?? null);
 
-            $note = DB::transaction(function () use ($id, $data, $anchorMeta, $name, $review) {
+            $previousLabel = '';
+            $note = DB::transaction(function () use ($id, $data, $anchorMeta, $name, $review, &$previousLabel) {
                 $note = FeedbackNote::lockForUpdate()->findOrFail($id);
                 if ($note->parent_id !== null) {
                     throw ValidationException::withMessages(['anchor' => $review->trans('errors.comment_unavailable')]);
                 }
 
-                $previousLabel = $note->section_label;
+                $previousLabel = (string) $note->section_label;
                 $locationPayload = [
                     'section' => $data['section'] ?? null,
                     'section_label' => $data['section_label'],
@@ -124,6 +144,8 @@ class FeedbackController extends Controller
                 return $note->fresh()->load('replies');
             });
 
+            event(new CommentMoved($note, $previousLabel, $name));
+
             return response()->json($note)->header('Cache-Control', 'no-store');
         }
 
@@ -134,10 +156,12 @@ class FeedbackController extends Controller
             'body.max' => $review->trans('validation.comment_max'),
         ]);
 
-        $note = DB::transaction(function () use ($id, $data, $name) {
+        $previousBody = null;
+        $note = DB::transaction(function () use ($id, $data, $name, &$previousBody) {
             $note = FeedbackNote::lockForUpdate()->findOrFail($id);
             $previous = $note->body;
             if ($previous !== $data['body']) {
+                $previousBody = $previous;
                 $note->update(['body' => $data['body']]);
                 DB::table('review_changes')->insert([
                     'page' => $note->page,
@@ -154,6 +178,10 @@ class FeedbackController extends Controller
 
             return $fresh->parent_id === null ? $fresh->load('replies') : $fresh;
         });
+
+        if ($previousBody !== null) {
+            event(new CommentUpdated($note, $previousBody, $name));
+        }
 
         return response()->json($note)->header('Cache-Control', 'no-store');
     }
@@ -187,7 +215,8 @@ class FeedbackController extends Controller
                 'body.max' => $review->trans('validation.comment_max'),
             ]);
 
-            $note = DB::transaction(function () use ($data, $reviewerName, $review) {
+            $resolvedParent = null;
+            $note = DB::transaction(function () use ($data, $reviewerName, $review, &$resolvedParent) {
                 $target = FeedbackNote::lockForUpdate()->find($data['parent_id']);
                 if (! $target) {
                     throw ValidationException::withMessages(['parent_id' => $review->trans('errors.comment_unavailable')]);
@@ -200,6 +229,7 @@ class FeedbackController extends Controller
                     throw ValidationException::withMessages(['page' => $review->trans('errors.page_mismatch')]);
                 }
 
+                $resolvedParent = $parent;
                 $note = FeedbackNote::create([
                     'parent_id' => $parent->id,
                     'page' => $parent->page,
@@ -225,6 +255,10 @@ class FeedbackController extends Controller
 
                 return $note;
             });
+
+            if ($resolvedParent !== null) {
+                event(new CommentReplied($note, $resolvedParent, $reviewerName));
+            }
 
             return response()->json($note, 201)->header('Cache-Control', 'no-store');
         }
@@ -254,6 +288,8 @@ class FeedbackController extends Controller
 
             return $note;
         });
+
+        event(new CommentCreated($note, $reviewerName));
 
         return response()->json($note, 201)->header('Cache-Control', 'no-store');
     }
@@ -324,10 +360,20 @@ class FeedbackController extends Controller
             return false;
         }
 
+        $rawAttrs = (array) config('site-review.capture_attributes', ['copy-key', 'review-target', 'testid']);
+        $safeAttrs = array_values(array_filter(
+            array_map(fn ($attr) => preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $attr), $rawAttrs),
+            fn ($attr) => is_string($attr) && $attr !== '',
+        ));
+        if ($safeAttrs === []) {
+            $safeAttrs = ['copy-key', 'review-target', 'testid'];
+        }
+        $attrPattern = '/^\[data-(?:'.implode('|', array_map(fn ($a) => preg_quote($a, '/'), $safeAttrs)).')="[^"<>\\\\]{1,200}"\]$/u';
+
         foreach ($segments as $segment) {
             $validTag = (bool) preg_match('/^[a-zA-Z][a-zA-Z0-9-]*(?::nth-of-type\(\d{1,4}\))?$/', $segment);
             $validId = (bool) preg_match('/^#[a-zA-Z0-9_:\-.\\\\]{1,150}$/', $segment);
-            $validAttr = (bool) preg_match('/^\[data-(?:copy-key|review-target|testid|sector|fragrance)="[^"<>\\\\]{1,200}"\]$/u', $segment);
+            $validAttr = (bool) preg_match($attrPattern, $segment);
 
             if (! $validTag && ! $validId && ! $validAttr) {
                 return false;
