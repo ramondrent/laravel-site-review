@@ -23,6 +23,10 @@ Route::prefix($prefix)
         Route::get('/', [ReviewAccessController::class, 'showLogin'])
             ->name('site-review.login');
 
+        Route::post('/', [ReviewAccessController::class, 'login'])
+            ->middleware('throttle:5,1,review.unlock')
+            ->name('site-review.login.submit');
+
         Route::get('/invite', [ReviewAccessController::class, 'showInvite'])
             ->name('site-review.invite');
 

@@ -33,7 +33,7 @@ class ReviewAccessController extends Controller
             'isInvite' => false,
             'redirect' => $redirect,
             'prefillName' => is_string($request->query('name')) ? trim($request->query('name')) : '',
-            'formAction' => route('site-review.unlock', [], false),
+            'formAction' => route('site-review.login.submit', [], false),
             'hasPassword' => $access->hasPassword(),
         ]);
     }
@@ -57,7 +57,7 @@ class ReviewAccessController extends Controller
                 'inviteExpired' => true,
                 'redirect' => $redirect,
                 'prefillName' => is_string($request->query('name')) ? trim($request->query('name')) : '',
-                'formAction' => route('site-review.unlock', [], false),
+                'formAction' => route('site-review.login.submit', [], false),
                 'hasPassword' => $access->hasPassword(),
             ]);
         }
@@ -111,7 +111,34 @@ class ReviewAccessController extends Controller
         return redirect()->to($redirect)->withCookie($access->makeCookie($id));
     }
 
-    public function unlock(Request $request, ReviewAccess $access, ReviewPages $pages, SiteReview $review): JsonResponse|RedirectResponse
+    public function login(Request $request, ReviewAccess $access, ReviewPages $pages, SiteReview $review): RedirectResponse
+    {
+        abort_unless($review->enabled(), 404);
+        abort_unless($access->configured(), 503, $review->trans('errors.not_configured'));
+
+        $request->merge(['name' => is_string($request->input('name')) ? trim($request->input('name')) : $request->input('name')]);
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:100'],
+            'password' => ['required', 'string', 'max:256'],
+            'page' => $pages->rules(nullable: true),
+        ], [
+            'name.required' => $review->trans('validation.name_required'),
+            'name.max' => $review->trans('validation.name_max'),
+            'password.required' => $review->trans('validation.password_required'),
+            'password.max' => $review->trans('validation.password_max'),
+        ]);
+
+        if (! $access->hasPassword() || ! Hash::check($data['password'], (string) config('site-review.password_hash'))) {
+            return back()->withInput($request->only('name', 'page'))->withErrors(['password' => $review->trans('errors.wrong_password')]);
+        }
+
+        $redirect = $this->safeRedirect($data['page'] ?? '/', $pages);
+        $id = $access->createSession($request, $data['name'], $redirect);
+
+        return redirect()->to($redirect)->withCookie($access->makeCookie($id));
+    }
+
+    public function unlock(Request $request, ReviewAccess $access, ReviewPages $pages, SiteReview $review): JsonResponse
     {
         abort_unless($review->enabled(), 404);
         abort_unless($access->configured(), 503, $review->trans('errors.not_configured'));
@@ -129,25 +156,17 @@ class ReviewAccessController extends Controller
         ]);
 
         if (! $access->hasPassword() || ! Hash::check($data['password'], (string) config('site-review.password_hash'))) {
-            if ($request->expectsJson()) {
-                return response()->json(['message' => $review->trans('errors.wrong_password')], 422)->header('Cache-Control', 'no-store');
-            }
-
-            return back()->withInput($request->only('name', 'page'))->withErrors(['password' => $review->trans('errors.wrong_password')]);
+            return response()->json(['message' => $review->trans('errors.wrong_password')], 422)->header('Cache-Control', 'no-store');
         }
 
         $id = $access->createSession($request, $data['name'], $data['page']);
 
-        if ($request->expectsJson()) {
-            return response()->json([
-                'message' => $review->trans('messages.unlocked'),
-                'redirect' => $data['page'],
-            ])
-                ->withCookie($access->makeCookie($id))
-                ->header('Cache-Control', 'no-store');
-        }
-
-        return redirect()->to($data['page'])->withCookie($access->makeCookie($id));
+        return response()->json([
+            'message' => $review->trans('messages.unlocked'),
+            'redirect' => $data['page'],
+        ])
+            ->withCookie($access->makeCookie($id))
+            ->header('Cache-Control', 'no-store');
     }
 
     public function lock(Request $request, ReviewAccess $access, SiteReview $review): JsonResponse

@@ -38,7 +38,7 @@ class SiteReviewServiceProvider extends ServiceProvider
         $this->app->singleton(ReviewCursors::class);
         $this->app->scoped(SiteCopy::class);
 
-        if (interface_exists(ChannelManager::class) && config('site-review.cursors.enabled')) {
+        if (interface_exists(ChannelManager::class)) {
             $this->app->singleton(
                 ChannelManager::class,
                 ReviewChannelManager::class,
